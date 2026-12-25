@@ -1,54 +1,15 @@
-const toArray = function toArray(xs) {
-    return Array.prototype.slice.apply(xs);
-};
+"use strict"
 
-
-export function _showCursor(cursor) {
-    return '(IDBCursor ' +
-        '{ direction: ' + cursor.direction +
-        ', key: ' + cursor.key +
-        ', primaryKey: ' + cursor.primaryKey +
-        ' })';
-};
-
-export function _showDatabase(db) {
-    return '(IDBDatabase ' +
-        '{ name: ' + db.name +
-        ', objectStoreNames: [' + toArray(db.objectStoreNames).join(', ') + ']' +
-        ', version: ' + db.version +
-        ' })';
-};
-
-export function _showIndex(index) {
-    return '(IDBIndex ' +
-        '{ name: ' + index.name +
-        ', keyPath: ' + index.keyPath +
-        ', multiEntry: ' + index.multiEntry +
-        ', unique: ' + index.unique +
-        ' })';
-};
-
-export function _showKeyRange(range) {
-    return '(IDBKeyRange ' +
-        '{ lower: ' + range.lower +
-        ', upper: ' + range.upper +
-        ', lowerOpen: ' + range.lowerOpen +
-        ', upperOpen: ' + range.upperOpen +
-        ' })';
-};
-
-export function _showObjectStore(store) {
-    return '(IDBObjectStore ' +
-        '{ autoIncrement: ' + store.autoIncrement +
-        ', indexNames: [' + toArray(store.indexNames).join(', ') + ']' +
-        ', keyPath: ' + store.keyPath +
-        ', name: ' + store.name +
-        ' })';
-};
-
-export function _showTransaction(tx) {
-    return '(IDBTransaction ' +
-        '{ error: ' + tx.error +
-        ', mode: ' + tx.mode +
-        ' })';
-};
+export const _direction = cursor => cursor.direction
+export const _mode = tx => tx.mode
+export const _database = db => ({ name: db.name, version: db.version })
+export const _index = index => ({
+    name: index.name, keyPath: String(index.keyPath), multiEntry: index.multiEntry, unique: index.unique
+})
+export const _store = store => ({
+    name: store.name, keyPath: String(store.keyPath), autoIncrement: store.autoIncrement
+})
+export const _range = range => ({
+    lower: String(range.lower), upper: String(range.upper),
+    lowerOpen: range.lowerOpen, upperOpen: range.upperOpen
+})

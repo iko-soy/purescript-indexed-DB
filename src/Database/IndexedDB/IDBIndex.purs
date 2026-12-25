@@ -20,19 +20,20 @@ module Database.IndexedDB.IDBIndex
   , unique
   ) where
 
-import Database.IndexedDB.Core
+import Database.IndexedDB.Core (class IDBIndex, CursorDirection, Index, Key, KeyCursor, KeyPath, KeyRange, ObjectStore, ValueCursor)
 
-import Data.Function.Uncurried (Fn2, Fn3, Fn4)
-import Data.Function.Uncurried as Fn
-import Data.Maybe (Maybe)
+import Control.Monad.Except (runExcept)
+import Data.Either (Either(..), either)
+import Data.Maybe (Maybe(..), maybe)
 import Data.Nullable (Nullable, toMaybe, toNullable)
-import Database.IndexedDB.IDBKey.Internal (Key, toKey)
+import Database.IndexedDB.IDBRequest (Request, await, listen)
+import Database.IndexedDB.IDBValue (class IDBValue, decodeValue, readValue)
 import Effect (Effect)
 import Effect.Aff (Aff)
-import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
+import Effect.Class (liftEffect)
 import Effect.Exception (Error)
-import Foreign (Foreign, unsafeFromForeign)
-import Prelude (Unit, map, show, ($), (>>>))
+import Foreign (Foreign, isUndefined, readString)
+import Prelude (Unit, bind, const, identity, map, pure, show, ($), (<$>), (>>>))
 
 --------------------
 -- TYPES
@@ -57,20 +58,21 @@ count
   -> Maybe KeyRange
   -> Aff Int
 count index range =
-  fromEffectFnAff $ Fn.runFn2 _count index (toNullable range)
+  await $ _count index (toNullable range)
 
 -- | Retrieves the value of the first record matching the given key range in query.
 -- |
--- | NOTE
--- | The coercion from `a` to any type is unsafe and might throw a runtime error if incorrect.
+-- | Missing records yield Nothing. A mismatched value fails the Aff.
 get
   :: forall a index
-   . (IDBIndex index)
+   . IDBIndex index
+  => IDBValue a
   => index
   -> KeyRange
   -> Aff (Maybe a)
-get index range =
-  map (toMaybe >>> map unsafeFromForeign) $ fromEffectFnAff $ Fn.runFn2 _get index range
+get index range = do
+  value <- await (_get index range)
+  if isUndefined value then pure Nothing else Just <$> decodeValue value
 
 -- | Retrieves the keys of records matching the given key range in query
 -- | (up to the number given if given).
@@ -82,7 +84,7 @@ getAllKeys
   -> Maybe Int
   -> Aff (Array Key)
 getAllKeys index range n =
-  map (map toKey) $ fromEffectFnAff $ Fn.runFn3 _getAllKeys index (toNullable range) (toNullable n)
+  await $ _getAllKeys index (toNullable range) (toNullable n)
 
 -- | Retrieves the key of the first record matching the given key or key range in query.
 getKey
@@ -92,7 +94,7 @@ getKey
   -> KeyRange
   -> Aff (Maybe Key)
 getKey index range =
-  map (toMaybe >>> map toKey) $ fromEffectFnAff $ Fn.runFn2 _getKey index range
+  map toMaybe $ await $ _getKey index range
 
 -- | Opens a ValueCursor over the records matching query, ordered by direction.
 -- | If query is `Nothing`, all records in index are matched.
@@ -105,7 +107,7 @@ openCursor
   -> Callbacks ValueCursor
   -> Aff Unit
 openCursor index range dir cb =
-  fromEffectFnAff $ Fn.runFn4 _openCursor index (toNullable range) (show dir) cb
+  cursorRequest (_openCursor index (toNullable range) (show dir)) cb
 
 -- | Opens a KeyCursor over the records matching query, ordered by direction.
 -- | If query is `Nothing`, all records in index are matched.
@@ -118,7 +120,12 @@ openKeyCursor
   -> Callbacks KeyCursor
   -> Aff Unit
 openKeyCursor index range dir cb =
-  fromEffectFnAff $ Fn.runFn4 _openKeyCursor index (toNullable range) (show dir) cb
+  cursorRequest (_openKeyCursor index (toNullable range) (show dir)) cb
+
+cursorRequest :: forall cursor. Effect (Request (Nullable cursor)) -> Callbacks cursor -> Aff Unit
+cursorRequest issue cb = liftEffect do
+  req <- issue
+  listen req cb.onError (toMaybe >>> maybe cb.onComplete cb.onSuccess)
 
 --------------------
 -- ATTRIBUTES
@@ -127,8 +134,12 @@ openKeyCursor index range dir cb =
 keyPath
   :: Index
   -> KeyPath
-keyPath =
-  _keyPath
+keyPath index =
+  let path = _keyPath index
+  in case runExcept (readString path) of
+    Right "" -> []
+    Right field -> [ field ]
+    Left _ -> either (const []) identity $ runExcept $ readValue path
 
 -- | Returns true if the index's multiEntry flag is set.
 multiEntry
@@ -161,46 +172,14 @@ unique =
 --------------------
 -- FFI
 --
-foreign import _keyPath
-  :: Index
-  -> Array String
-
-foreign import _multiEntry
-  :: Index
-  -> Boolean
-
-foreign import _name
-  :: Index
-  -> String
-
-foreign import _objectStore
-  :: Index
-  -> ObjectStore
-
-foreign import _unique
-  :: Index
-  -> Boolean
-
-foreign import _count
-  :: forall index
-   . Fn2 index (Nullable KeyRange) (EffectFnAff Int)
-
-foreign import _get
-  :: forall index
-   . Fn2 index KeyRange (EffectFnAff (Nullable Foreign))
-
-foreign import _getAllKeys
-  :: forall index
-   . Fn3 index (Nullable KeyRange) (Nullable Int) (EffectFnAff (Array Foreign))
-
-foreign import _getKey
-  :: forall index
-   . Fn2 index KeyRange (EffectFnAff (Nullable Foreign))
-
-foreign import _openCursor
-  :: forall index
-   . Fn4 index (Nullable KeyRange) String (Callbacks ValueCursor) (EffectFnAff Unit)
-
-foreign import _openKeyCursor
-  :: forall index
-   . Fn4 index (Nullable KeyRange) String (Callbacks KeyCursor) (EffectFnAff Unit)
+foreign import _keyPath :: Index -> Foreign
+foreign import _multiEntry :: Index -> Boolean
+foreign import _name :: Index -> String
+foreign import _objectStore :: Index -> ObjectStore
+foreign import _unique :: Index -> Boolean
+foreign import _count :: forall index. index -> Nullable KeyRange -> Effect (Request Int)
+foreign import _get :: forall index. index -> KeyRange -> Effect (Request Foreign)
+foreign import _getAllKeys :: forall index. index -> Nullable KeyRange -> Nullable Int -> Effect (Request (Array Key))
+foreign import _getKey :: forall index. index -> KeyRange -> Effect (Request (Nullable Key))
+foreign import _openCursor :: forall index. index -> Nullable KeyRange -> String -> Effect (Request (Nullable ValueCursor))
+foreign import _openKeyCursor :: forall index. index -> Nullable KeyRange -> String -> Effect (Request (Nullable KeyCursor))

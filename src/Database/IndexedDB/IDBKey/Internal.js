@@ -1,37 +1,19 @@
-export function _dateTimeToForeign(y, m, d, h, mi, s, ms) {
-    return new Date(y, m, d, h, mi, s, ms);
-};
+"use strict"
 
-export function _readDateTime(parse, right, left, date) {
-    if (Object.getPrototypeOf(date) !== Date.prototype) {
-        return left(typeof date);
-    }
+export const _int = Number
+export const _number = Number
+export const _string = String
+export const _array = keys => Array.from(keys)
 
-    const y = date.getFullYear();
-    const m = date.getMonth() + 1;
-    const d = date.getDate();
-    const h = date.getHours();
-    const mi = date.getMinutes();
-    const s = date.getSeconds();
-    const ms = date.getMilliseconds();
+export const _dateTimeToForeign = (y, m, d, h, mi, s, ms) =>
+    new Date(y, m, d, h, mi, s, ms)
 
-    const mdate = parse(y)(m)(d)(h)(mi)(s)(ms);
-
-    if (mdate == null) {
-        return left(typeof date); // TODO Could return better error
-    }
-
-    return right(mdate);
-};
-
-export function _unsafeReadDateTime(parse, date) {
-    const y = date.getFullYear();
-    const m = date.getMonth() + 1;
-    const d = date.getDate();
-    const h = date.getHours();
-    const mi = date.getMinutes();
-    const s = date.getSeconds();
-    const ms = date.getMilliseconds();
-
-    return parse(y)(m)(d)(h)(mi)(s)(ms);
-};
+export const _dateParts = date => ({
+    year: date.getFullYear(),
+    month: date.getMonth(),
+    day: date.getDate(),
+    hour: date.getHours(),
+    minute: date.getMinutes(),
+    second: date.getSeconds(),
+    millisecond: date.getMilliseconds()
+})

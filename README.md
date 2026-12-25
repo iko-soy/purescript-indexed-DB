@@ -54,6 +54,35 @@ onUpgradeNeeded db _ _ = launchAff_ do
   pure unit
 ```
 
+## Checked reads and single-store transactions
+
+For a database with one store and explicit keys, `IDBDatabase.withStore` opens the
+database, creates the store on first use and closes the connection on exit.
+It returns the action's result after the transaction commits. An abort fails the
+action, even if the last request succeeded. Chain only IndexedDB operations
+inside the action. Waiting for a timer or network call can let the browser commit.
+
+```purescript
+removeIfCurrent :: String -> Aff Unit
+removeIfCurrent expected =
+  IDBDatabase.withStore "settings" "preferences" ReadWrite \store -> do
+    let key = IDBKeyRange.only "theme"
+    current <- IDBObjectStore.get store key
+    when (current == Just expected) (IDBObjectStore.delete store key)
+```
+
+`IDBObjectStore.get` and `IDBIndex.get` still return `Aff (Maybe a)`. A missing
+key yields `Nothing`. A value that fails to decode fails the `Aff`. The result
+type now needs an `IDBValue` instance. Instances cover strings, booleans, numbers,
+integers, keys, arrays and records. Specify a closed record type when reading
+a subset of fields, for example `Aff (Maybe { name :: String })`. For other
+structured clones, implement `readValue :: Foreign -> F a` from
+`Database.IndexedDB.IDBValue` or read `Foreign` and validate it yourself.
+
+Cursor values change as the cursor advances. Replace `let row = IDBCursor.value cursor`
+with `row <- IDBCursor.value cursor :: Aff { name :: String }` inside an `Aff`
+action so a decoding error can be handled.
+
 ## Notes
 
 ### Errors

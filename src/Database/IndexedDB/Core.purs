@@ -31,7 +31,7 @@ module Database.IndexedDB.Core
   , module Database.IndexedDB.IDBKey
   ) where
 
-import Prelude (class Show)
+import Prelude (class Show, show, (<>))
 
 import Data.Maybe (Maybe(..))
 import Data.String.Read (class Read)
@@ -111,28 +111,35 @@ data TransactionMode
 
 -- | A concrete cursor not only shares IDBCursor properties, but also some
 -- | specific attributes (see KeyCursor or CursorWithValue).
+class IDBConcreteCursor :: forall k. k -> Constraint
 class (IDBCursor cursor) <= IDBConcreteCursor cursor
 
 -- | Cursor objects implement the IDBCursor interface.
 -- | There is only ever one IDBCursor instance representing a given cursor.
 -- | There is no limit on how many cursors can be used at the same time.
+class IDBCursor :: forall k. k -> Constraint
 class IDBCursor cursor
 
 -- | The IDBDatabase interface represents a connection to a database.
+class IDBDatabase :: forall k. k -> Constraint
 class IDBDatabase db
 
 -- | The IDBIndex interface represents an index handle.
 -- | Any of these methods throw an "TransactionInactiveError" DOMException
 -- | if called when the transaction is not active.
+class IDBIndex :: forall k. k -> Constraint
 class IDBIndex index
 
 -- | The IDBKeyRange interface represents a key range.
+class IDBKeyRange :: forall k. k -> Constraint
 class IDBKeyRange range
 
 -- | The IDBtransaction interface.
+class IDBTransaction :: forall k. k -> Constraint
 class IDBTransaction tx
 
 -- | The IDBObjectStore interface represents an object store handle.
+class IDBObjectStore :: forall k. k -> Constraint
 class IDBObjectStore store
 
 --------------------
@@ -159,26 +166,42 @@ instance idbObjectStoreObjectStore :: IDBObjectStore ObjectStore
 
 instance idbTransactionTransaction :: IDBTransaction Transaction
 
+-- Show only metadata that does not depend on cursor position, transaction
+-- outcome or changes to the list of stores and indexes.
 instance showKeyCursor :: Show KeyCursor where
-  show = _showCursor
+  show = showCursor
 
 instance showValueCursor :: Show ValueCursor where
-  show = _showCursor
+  show = showCursor
+
+showCursor :: forall cursor. IDBCursor cursor => cursor -> String
+showCursor cursor = "(IDBCursor { direction: " <> _direction cursor <> " })"
 
 instance showIndex :: Show Index where
-  show = _showIndex
+  show index =
+    let i = _index index
+    in "(IDBIndex { name: " <> i.name <> ", keyPath: " <> i.keyPath
+      <> ", multiEntry: " <> show i.multiEntry <> ", unique: " <> show i.unique <> " })"
 
 instance showKeyRange :: Show KeyRange where
-  show = _showKeyRange
+  show range =
+    let r = _range range
+    in "(IDBKeyRange { lower: " <> r.lower <> ", upper: " <> r.upper
+      <> ", lowerOpen: " <> show r.lowerOpen <> ", upperOpen: " <> show r.upperOpen <> " })"
 
 instance showObjectStore :: Show ObjectStore where
-  show = _showObjectStore
+  show store =
+    let s = _store store
+    in "(IDBObjectStore { autoIncrement: " <> show s.autoIncrement
+      <> ", keyPath: " <> s.keyPath <> ", name: " <> s.name <> " })"
 
 instance showTransaction :: Show Transaction where
-  show = _showTransaction
+  show tx = "(IDBTransaction { mode: " <> _mode tx <> " })"
 
 instance showDatabase :: Show Database where
-  show = _showDatabase
+  show db =
+    let d = _database db
+    in "(IDBDatabase { name: " <> d.name <> ", version: " <> show d.version <> " })"
 
 instance showCursorDirection :: Show CursorDirection where
   show x =
@@ -216,27 +239,9 @@ instance readTransactionMode :: Read TransactionMode where
 -- FFI
 --
 
-foreign import _showCursor
-  :: forall cursor
-   . cursor
-  -> String
-
-foreign import _showDatabase
-  :: Database
-  -> String
-
-foreign import _showIndex
-  :: Index
-  -> String
-
-foreign import _showKeyRange
-  :: KeyRange
-  -> String
-
-foreign import _showObjectStore
-  :: ObjectStore
-  -> String
-
-foreign import _showTransaction
-  :: Transaction
-  -> String
+foreign import _direction :: forall cursor. cursor -> String
+foreign import _mode :: Transaction -> String
+foreign import _database :: Database -> { name :: String, version :: Int }
+foreign import _index :: Index -> { name :: String, keyPath :: String, multiEntry :: Boolean, unique :: Boolean }
+foreign import _store :: ObjectStore -> { name :: String, keyPath :: String, autoIncrement :: Boolean }
+foreign import _range :: KeyRange -> { lower :: String, upper :: String, lowerOpen :: Boolean, upperOpen :: Boolean }

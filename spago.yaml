@@ -1,0 +1,33 @@
+package:
+  name: indexed-db
+  dependencies:
+    - aff
+    - avar
+    - control
+    - datetime
+    - effect
+    - either
+    - enums
+    - exceptions
+    - foldable-traversable
+    - foreign
+    - functions
+    - identity
+    - lists
+    - maybe
+    - nullable
+    - prelude
+    - read
+    - record
+    - transformers
+  test:
+    main: Test.Main
+    dependencies:
+      - arrays
+      - console
+      - now
+      - spec
+      - tuples
+workspace:
+  packageSet:
+    registry: 88.0.0

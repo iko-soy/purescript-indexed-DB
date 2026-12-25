@@ -25,18 +25,21 @@ module Database.IndexedDB.IDBObjectStore
   , module Database.IndexedDB.IDBIndex
   ) where
 
-import Database.IndexedDB.Core
+import Database.IndexedDB.Core (class IDBKey, class IDBObjectStore, Index, Key, KeyPath, KeyRange, ObjectStore, Transaction, toKey)
 
-import Data.Function.Uncurried (Fn2, Fn3, Fn4)
-import Data.Function.Uncurried as Fn
+import Control.Alt ((<|>))
+import Control.Monad.Except (runExcept)
+import Data.Either (either)
 import Data.Maybe (Maybe)
 import Data.Nullable (Nullable, toNullable)
 import Database.IndexedDB.IDBIndex (count, get, getAllKeys, getKey, openCursor, openKeyCursor)
-import Database.IndexedDB.IDBKey.Internal (class IDBKey, Key, unsafeFromKey, toKey)
+import Database.IndexedDB.IDBRequest (Request, await)
+import Database.IndexedDB.IDBValue (readValue)
+import Effect (Effect)
 import Effect.Aff (Aff)
-import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
+import Effect.Class (liftEffect)
 import Foreign (Foreign)
-import Prelude (Unit, map, ($), (<$>), (>>>), (<<<))
+import Prelude (Unit, const, identity, pure, ($), (<$>), (<<<))
 
 --------------------
 -- TYPES
@@ -89,7 +92,7 @@ add
   -> Maybe key
   -> Aff Key
 add store value key =
-  map toKey $ fromEffectFnAff $ Fn.runFn3 _add store value (toNullable $ (toKey >>> unsafeFromKey) <$> key)
+  await $ _add store value (toNullable $ toKey <$> key)
 
 -- | Deletes all records in store.
 clear
@@ -98,7 +101,7 @@ clear
   => store
   -> Aff Unit
 clear =
-  fromEffectFnAff <<< _clear
+  await <<< _clear
 
 -- | Creates a new index in store with the given name, keyPath and options and
 -- | returns a new IDBIndex. If the keyPath and options define constraints that
@@ -115,7 +118,10 @@ createIndex
   -> IndexParameters
   -> Aff Index
 createIndex store name' path params =
-  fromEffectFnAff $ Fn.runFn4 _createIndex store name' path params
+  liftEffect case path of
+    [] -> _createIndex store name' "" params
+    [ field ] -> _createIndex store name' field params
+    fields -> _createIndex store name' fields params
 
 -- | Deletes records in store with the given key or in the given key range in query.
 delete
@@ -125,7 +131,7 @@ delete
   -> KeyRange
   -> Aff Unit
 delete store range =
-  fromEffectFnAff $ Fn.runFn2 _delete store range
+  await $ _delete store range
 
 -- | Deletes the index in store with the given name.
 -- |
@@ -137,7 +143,7 @@ deleteIndex
   -> IndexName
   -> Aff Unit
 deleteIndex store name' =
-  fromEffectFnAff $ Fn.runFn2 _deleteIndex store name'
+  liftEffect $ _deleteIndex store name'
 
 -- | Returns an IDBIndex for the index named name in store.
 index
@@ -147,7 +153,7 @@ index
   -> IndexName
   -> Aff Index
 index store name' =
-  fromEffectFnAff $ Fn.runFn2 _index store name'
+  liftEffect $ _index store name'
 
 -- | Adds or updates a record in store with the given value and key.
 -- |
@@ -164,7 +170,7 @@ put
   -> Maybe key
   -> Aff Key
 put store value key =
-  map toKey $ fromEffectFnAff $ Fn.runFn3 _put store value (toNullable $ (toKey >>> unsafeFromKey) <$> key)
+  await $ _put store value (toNullable $ toKey <$> key)
 
 --------------------
 -- ATTRIBUTES
@@ -187,8 +193,9 @@ indexNames =
 keyPath
   :: ObjectStore
   -> Array String
-keyPath =
-  _keyPath
+keyPath store =
+  let path = _keyPath store
+  in either (const []) identity $ runExcept $ (pure <$> readValue path) <|> readValue path
 
 -- | Returns the name of the store.
 name
@@ -207,51 +214,15 @@ transaction =
 --------------------
 -- FFI
 --
-foreign import _add
-  :: forall val store
-   . Fn3 store val (Nullable Foreign) (EffectFnAff Foreign)
-
-foreign import _autoIncrement
-  :: ObjectStore
-  -> Boolean
-
-foreign import _clear
-  :: forall store
-   . store
-  -> EffectFnAff Unit
-
-foreign import _createIndex
-  :: forall store
-   . Fn4 store String (Array String) { unique :: Boolean, multiEntry :: Boolean } (EffectFnAff Index)
-
-foreign import _delete
-  :: forall store
-   . Fn2 store KeyRange (EffectFnAff Unit)
-
-foreign import _deleteIndex
-  :: forall store
-   . Fn2 store String (EffectFnAff Unit)
-
-foreign import _index
-  :: forall store
-   . Fn2 store String (EffectFnAff Index)
-
-foreign import _indexNames
-  :: ObjectStore
-  -> Array String
-
-foreign import _keyPath
-  :: ObjectStore
-  -> Array String
-
-foreign import _name
-  :: ObjectStore
-  -> String
-
-foreign import _put
-  :: forall val store
-   . Fn3 store val (Nullable Foreign) (EffectFnAff Foreign)
-
-foreign import _transaction
-  :: ObjectStore
-  -> Transaction
+foreign import _add :: forall val store. store -> val -> Nullable Key -> Effect (Request Key)
+foreign import _autoIncrement :: ObjectStore -> Boolean
+foreign import _clear :: forall store. store -> Effect (Request Unit)
+foreign import _createIndex :: forall store path. store -> String -> path -> IndexParameters -> Effect Index
+foreign import _delete :: forall store. store -> KeyRange -> Effect (Request Unit)
+foreign import _deleteIndex :: forall store. store -> String -> Effect Unit
+foreign import _index :: forall store. store -> String -> Effect Index
+foreign import _indexNames :: ObjectStore -> Array String
+foreign import _keyPath :: ObjectStore -> Foreign
+foreign import _name :: ObjectStore -> String
+foreign import _put :: forall val store. store -> val -> Nullable Key -> Effect (Request Key)
+foreign import _transaction :: ObjectStore -> Transaction
