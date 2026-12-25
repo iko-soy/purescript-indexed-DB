@@ -12,15 +12,17 @@ module Database.IndexedDB.IDBFactory
   , open
   ) where
 
-import Database.IndexedDB.Core
+import Database.IndexedDB.Core (Database, Transaction)
 
-import Data.Function.Uncurried (Fn4)
-import Data.Function.Uncurried as Fn
-import Data.Maybe (Maybe, fromMaybe)
+import Data.Either (Either(..))
+import Data.Foldable (for_)
+import Data.Maybe (Maybe, maybe)
+import Database.IndexedDB.IDBRequest (Request)
+import Database.IndexedDB.IDBRequest as Request
 import Effect (Effect)
-import Effect.Aff (Aff)
-import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
-import Prelude (Unit, ($), (<<<))
+import Effect.Aff (Aff, effectCanceler, makeAff, nonCanceler)
+import Effect.Uncurried (EffectFn1, mkEffectFn1)
+import Prelude (Unit, bind, discard, pure, ($), (<<<), (>>=))
 
 --------------------
 -- TYPES
@@ -48,8 +50,11 @@ type Version = Int
 deleteDatabase
   :: DatabaseName
   -> Aff Int
-deleteDatabase =
-  fromEffectFnAff <<< _deleteDatabase
+deleteDatabase name = makeAff \done -> do
+  req <- _deleteDatabase name
+  Request.onError req (done <<< Left)
+  _deleted req (mkEffectFn1 (done <<< Right <<< _.oldVersion))
+  pure nonCanceler
 
 -- | Attempts to open a connection to the named database with the specified version.
 -- | If the database already exists with a lower version and there are open connections
@@ -64,16 +69,28 @@ open
   -> Maybe Version
   -> Callbacks
   -> Aff Database
-open name mver req =
-  fromEffectFnAff $ Fn.runFn4 _open fromMaybe name mver req
+open name version callbacks = makeAff \done -> do
+  req <- maybe (_open name) (_openVersion name) version
+  for_ callbacks.onBlocked (_blocked req)
+  for_ callbacks.onUpgradeNeeded \upgrade ->
+    _upgrade req $ mkEffectFn1 \event -> do
+      Request.rememberUpgrade event.target.result req
+      upgrade event.target.result event.target.transaction { oldVersion: event.oldVersion }
+  Request.listen req (done <<< Left) (done <<< Right)
+  -- An outstanding open cannot be cancelled. Close any late connection.
+  pure $ effectCanceler $ Request.onSuccess req (Request.result req >>= _close)
 
 --------------------
 -- FFI
 --
-foreign import _deleteDatabase
-  :: String
-  -> EffectFnAff Int
 
-foreign import _open
-  :: forall a
-   . Fn4 (a -> Maybe a -> a) String (Maybe Int) (Callbacks) (EffectFnAff Database)
+type UpgradeEvent =
+  { oldVersion :: Int, target :: { result :: Database, transaction :: Transaction } }
+
+foreign import _deleteDatabase :: String -> Effect (Request Unit)
+foreign import _deleted :: Request Unit -> EffectFn1 { oldVersion :: Int } Unit -> Effect Unit
+foreign import _open :: String -> Effect (Request Database)
+foreign import _openVersion :: String -> Int -> Effect (Request Database)
+foreign import _blocked :: Request Database -> Effect Unit -> Effect Unit
+foreign import _upgrade :: Request Database -> EffectFn1 UpgradeEvent Unit -> Effect Unit
+foreign import _close :: Database -> Effect Unit

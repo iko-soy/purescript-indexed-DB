@@ -33,6 +33,7 @@ to generate this file without the comments in this block.
   , "nullable"
   , "prelude"
   , "read"
+  , "record"
   , "spec"
   , "transformers"
   , "tuples"

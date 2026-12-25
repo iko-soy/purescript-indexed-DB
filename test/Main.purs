@@ -2,11 +2,12 @@ module Test.Main where
 
 import Prelude
 
+import Control.Monad.Except (runExcept)
 import Data.Array (head, drop)
 import Data.Date as Date
 import Data.DateTime (DateTime(..), Time(..))
 import Data.DateTime.Instant (toDateTime)
-import Data.Either (Either(..))
+import Data.Either (Either(..), isLeft)
 import Data.Enum (toEnum)
 import Data.Maybe (Maybe(..), isNothing, maybe)
 import Data.Time.Duration (Milliseconds(..))
@@ -17,7 +18,7 @@ import Database.IndexedDB.IDBCursor as IDBCursor
 import Database.IndexedDB.IDBDatabase as IDBDatabase
 import Database.IndexedDB.IDBFactory as IDBFactory
 import Database.IndexedDB.IDBIndex as IDBIndex
-import Database.IndexedDB.IDBKey (Key, none, toKey)
+import Database.IndexedDB.IDBKey (Key, fromKey, none, toKey)
 import Database.IndexedDB.IDBKeyRange as IDBKeyRange
 import Database.IndexedDB.IDBObjectStore as IDBObjectStore
 import Database.IndexedDB.IDBTransaction as IDBTransaction
@@ -29,12 +30,15 @@ import Effect.Class (liftEffect)
 import Effect.Console (log)
 import Effect.Exception (name)
 import Effect.Now (now)
+import Foreign (F)
 import Test.Spec (describe, it)
 import Test.Spec.Assertions (shouldEqual, fail)
 import Test.Spec.Reporter (consoleReporter)
 import Test.Spec.Runner (runSpec)
 
 infixr 7 Tuple as :+:
+
+type CursorRow = { pKey :: String, iKey :: String }
 
 launchAff' :: forall a. Aff a -> Effect Unit
 launchAff' =
@@ -138,6 +142,13 @@ main = do
         name' <- AVar.read var
         name' `shouldEqual` name
         tearDown name version db02
+
+    describe "IDBKey" do
+      it "checks the type of each array element and compares actual key values" do
+        let key = toKey [ toKey 1, toKey "two" ]
+        shouldEqual true (isLeft (runExcept (fromKey key :: F (Array Int))))
+        shouldEqual false (toKey 1 == toKey 2)
+        shouldEqual false (toKey "a" == toKey "b")
 
     describe "IDBKeyRange" do
       it "only(int)" do
@@ -370,6 +381,62 @@ main = do
         deleted `shouldEqual` true
         tearDown db'
 
+    describe "withStore" do
+      let
+        run :: forall a. TransactionMode -> (ObjectStore -> Aff a) -> Aff a
+        run mode = IDBDatabase.withStore "one-store" "items" mode
+        readString store = IDBObjectStore.get store (IDBKeyRange.only 0) :: Aff (Maybe String)
+        removeIf expected = run ReadWrite \store -> do
+          current <- readString store
+          when (current == Just expected) (IDBObjectStore.clear store)
+        tearDown = void $ IDBFactory.deleteDatabase "one-store"
+
+      it "creates a store and compares and clears in the same transaction" do
+        run ReadOnly readString >>= shouldEqual Nothing
+        _ <- run ReadWrite \store -> IDBObjectStore.put store "old" (Just 0)
+        _ <- run ReadWrite \store -> IDBObjectStore.put store "new" (Just 0)
+        removeIf "old"
+        run ReadOnly readString >>= shouldEqual (Just "new")
+        removeIf "new"
+        run ReadOnly readString >>= shouldEqual Nothing
+        tearDown
+
+      it "rejects an abort after a successful put and rolls back the write" do
+        result <- attempt $ run ReadWrite \store -> do
+          _ <- IDBObjectStore.put store "value" (Just 0)
+          IDBTransaction.abort (IDBObjectStore.transaction store)
+        shouldEqual true (isLeft result)
+        run ReadOnly readString >>= shouldEqual Nothing
+        tearDown
+
+      it "checks nested fields and rolls back writes when decoding fails" do
+        let
+          readItems store = IDBObjectStore.get store (IDBKeyRange.only "") :: Aff (Maybe { items :: Array Int })
+        _ <- run ReadWrite \store -> IDBObjectStore.put store { items: [ 1, 2 ] } (Just "")
+        result <- attempt $ run ReadWrite \store -> do
+          _ <- IDBObjectStore.put store { items: [ "wrong" ] } (Just "")
+          readItems store
+        shouldEqual true (isLeft result)
+        run ReadOnly readItems >>= shouldEqual (Just { items: [ 1, 2 ] })
+        tearDown
+
+      it "rejects missing record fields and a mismatched cursor value" do
+        _ <- run ReadWrite \store -> IDBObjectStore.put store { n: 1 } (Just 0)
+        mismatch <- attempt $ run ReadOnly \store ->
+          IDBObjectStore.get store (IDBKeyRange.only 0) :: Aff (Maybe { missing :: String })
+        shouldEqual true (isLeft mismatch)
+        checked <- AVar.empty
+        run ReadOnly \store ->
+          IDBObjectStore.openCursor store Nothing Next
+            { onSuccess: \cursor -> launchAff_ do
+                result <- attempt (IDBCursor.value cursor :: Aff String)
+                AVar.put (isLeft result) checked
+            , onError: \_ -> launchAff_ (AVar.put false checked)
+            , onComplete: launchAff_ (AVar.put false checked)
+            }
+        AVar.take checked >>= shouldEqual true
+        tearDown
+
     describe "IDBObjectStore" do
       let
         tearDown db = do
@@ -585,7 +652,7 @@ main = do
               ]
           , onUpgradeNeeded: Just $ \db tx _ -> launchAff' do
               IDBTransaction.onAbort tx (onAbort txVar)
-              IDBDatabase.onAbort db (onAbort dbVar)
+              IDBDatabase.onAbort db (launchAff_ $ IDBDatabase.close db *> AVar.put true dbVar)
           }
         case res of
           Right _ ->
@@ -608,7 +675,7 @@ main = do
               , { key: "key3", indexedProperty: "indexed_3" } :+: Nothing
               ]
           , onUpgradeNeeded: Just $ \_ _ index -> launchAff' do
-              val <- IDBIndex.get index (IDBKeyRange.only "indexed_2")
+              val <- IDBIndex.get index (IDBKeyRange.only "indexed_2") :: Aff (Maybe { key :: Key })
               ((\r -> r.key) <$> val) `shouldEqual` (Just $ toKey "key2")
           }
         tearDown db
@@ -642,7 +709,7 @@ main = do
               [ { key: "date", i: (toKey date) } :+: Nothing
               ]
           , onUpgradeNeeded: Just $ \_ _ index -> launchAff' do
-              val <- IDBIndex.get index (IDBKeyRange.only date)
+              val <- IDBIndex.get index (IDBKeyRange.only date) :: Aff (Maybe { key :: String })
               ((\r -> r.key) <$> val) `shouldEqual` (Just "date")
           }
         tearDown db
@@ -660,7 +727,7 @@ main = do
               [ { key: "num", i: (toKey num) } :+: Nothing
               ]
           , onUpgradeNeeded: Just $ \_ _ index -> launchAff' do
-              val <- IDBIndex.get index (IDBKeyRange.only num)
+              val <- IDBIndex.get index (IDBKeyRange.only num) :: Aff (Maybe { key :: String })
               ((\r -> r.key) <$> val) `shouldEqual` (Just "num")
           }
         tearDown db
@@ -678,7 +745,7 @@ main = do
               [ { key: "array", i: (toKey array) } :+: Nothing
               ]
           , onUpgradeNeeded: Just $ \_ _ index -> launchAff' do
-              val <- IDBIndex.get index (IDBKeyRange.only array)
+              val <- IDBIndex.get index (IDBKeyRange.only array) :: Aff (Maybe { key :: String })
               ((\r -> r.key) <$> val) `shouldEqual` (Just "array")
           }
         tearDown db
@@ -699,7 +766,7 @@ main = do
                   , onComplete: pure unit
                   }
               IDBTransaction.onAbort tx (pure unit)
-              IDBDatabase.onAbort db (pure unit)
+              IDBDatabase.onAbort db (launchAff_ $ IDBDatabase.close db)
               IDBTransaction.abort tx
               cursor <- attempt $ IDBIndex.openKeyCursor index Nothing Next cb
               case cursor of
@@ -779,7 +846,7 @@ main = do
                   , onComplete: pure unit
                   }
               IDBTransaction.onAbort tx (pure unit)
-              IDBDatabase.onAbort db (pure unit)
+              IDBDatabase.onAbort db (launchAff_ $ IDBDatabase.close db)
               IDBTransaction.abort tx
               cursor <- attempt $ IDBIndex.openCursor index Nothing Next cb
               case cursor of
@@ -880,7 +947,9 @@ main = do
         tx <- IDBDatabase.transaction db [ "store" ] ReadOnly
         store <- IDBTransaction.objectStore tx "store"
         index <- IDBObjectStore.index store "index"
-        val <- IDBIndex.get index (IDBKeyRange.lowerBound "autruche" false)
+        mismatch <- attempt (IDBIndex.get index (IDBKeyRange.only "autruche") :: Aff (Maybe { key :: String }))
+        shouldEqual true (isLeft mismatch)
+        val <- IDBIndex.get index (IDBKeyRange.lowerBound "autruche" false) :: Aff (Maybe { key :: Int })
         ((\r -> r.key) <$> val) `shouldEqual` (Just 42)
 
         tearDown db
@@ -940,7 +1009,7 @@ main = do
 
             , onSuccess: \cursor -> launchAff' do
                 vals <- AVar.take vvals
-                pure (IDBCursor.value cursor) >>= shouldEqual (maybe "" _.v $ head vals)
+                IDBCursor.value cursor >>= shouldEqual (maybe "" _.v $ head vals)
                 IDBCursor.primaryKey cursor >>= shouldEqual (maybe (toKey 0) _.k $ head vals)
                 AVar.put (drop 1 vals) vvals
                 IDBCursor.continue cursor none
@@ -1021,7 +1090,7 @@ main = do
                 if jump then do
                   IDBCursor.advance cursor 3
                 else do
-                  let value = IDBCursor.value cursor
+                  value <- IDBCursor.value cursor :: Aff CursorRow
                   value.pKey `shouldEqual` "pkey_3"
                   value.iKey `shouldEqual` "ikey_3"
                   IDBCursor.continue cursor none
@@ -1051,7 +1120,7 @@ main = do
         let
           cb vdone store =
             { onComplete: launchAff' do
-                mval <- map _.pKey <$> IDBIndex.get store (IDBKeyRange.only "pkey_0")
+                mval <- map _.pKey <$> (IDBIndex.get store (IDBKeyRange.only "pkey_0") :: Aff (Maybe CursorRow))
                 mval `shouldEqual` (Nothing :: Maybe String)
                 AVar.put unit vdone
 
@@ -1059,7 +1128,7 @@ main = do
                 fail $ "unexpected error: " <> show error
 
             , onSuccess: \cursor -> launchAff' do
-                let value = IDBCursor.value cursor
+                value <- IDBCursor.value cursor :: Aff CursorRow
                 value.pKey `shouldEqual` "pkey_0"
                 IDBCursor.delete cursor
                 IDBCursor.advance cursor 4
@@ -1084,7 +1153,7 @@ main = do
         let
           cb vdone store =
             { onComplete: launchAff' do
-                mval <- map _.iKey <$> IDBIndex.get store (IDBKeyRange.only "pkey_0")
+                mval <- map _.iKey <$> (IDBIndex.get store (IDBKeyRange.only "pkey_0") :: Aff (Maybe CursorRow))
                 mval `shouldEqual` (Just "patate")
                 AVar.put unit vdone
 
@@ -1092,7 +1161,7 @@ main = do
                 fail $ "unexpected error: " <> show error
 
             , onSuccess: \cursor -> launchAff' do
-                let value = IDBCursor.value cursor
+                value <- IDBCursor.value cursor :: Aff CursorRow
                 value.pKey `shouldEqual` "pkey_0"
                 key <- IDBCursor.update cursor { pKey: "pkey_0", iKey: "patate" }
                 key `shouldEqual` toKey "pkey_0"

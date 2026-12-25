@@ -16,18 +16,18 @@ module Database.IndexedDB.IDBCursor
   , value
   ) where
 
-import Database.IndexedDB.Core
+import Database.IndexedDB.Core (class IDBConcreteCursor, class IDBCursor, class IDBKey, CursorDirection(..), CursorSource(..), Index, Key, ObjectStore, ValueCursor, toKey)
 
-import Data.Function.Uncurried (Fn2, Fn3)
-import Data.Function.Uncurried as Fn
-import Data.Maybe (Maybe)
+import Data.Maybe (Maybe, fromMaybe)
 import Data.Nullable (Nullable, toNullable)
 import Data.String.Read (read)
-import Database.IndexedDB.IDBKey.Internal (class IDBKey, Key, toKey, unsafeFromKey)
+import Database.IndexedDB.IDBRequest (Request, await)
+import Database.IndexedDB.IDBValue (class IDBValue, decodeValue)
+import Effect (Effect)
 import Effect.Aff (Aff)
-import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
-import Foreign (Foreign, unsafeFromForeign, unsafeToForeign)
-import Prelude (Unit, ($), (>>>), (<<<), map)
+import Effect.Class (liftEffect)
+import Foreign (Foreign)
+import Prelude (Unit, map, ($), (<<<), (>>=), (>>>))
 
 --------------------
 -- INTERFACES
@@ -41,7 +41,7 @@ advance
   -> Int
   -> Aff Unit
 advance c =
-  fromEffectFnAff <<< Fn.runFn2 _advance c
+  liftEffect <<< _advance c
 
 -- | Advances the cursor to the next record in range matching or after key.
 continue
@@ -52,7 +52,7 @@ continue
   -> Maybe k
   -> Aff Unit
 continue c mk =
-  fromEffectFnAff $ Fn.runFn2 _continue c (toNullable $ map (toKey >>> unsafeFromKey) mk)
+  liftEffect $ _continue c (toNullable $ map toKey mk)
 
 -- | Advances the cursor to the next record in range matching or after key and primaryKey. Throws an "InvalidAccessError" DOMException if the source is not an index.
 continuePrimaryKey
@@ -64,7 +64,7 @@ continuePrimaryKey
   -> k
   -> Aff Unit
 continuePrimaryKey c k1 k2 =
-  fromEffectFnAff $ Fn.runFn3 _continuePrimaryKey c (unsafeFromKey $ toKey k1) (unsafeFromKey $ toKey k2)
+  liftEffect $ _continuePrimaryKey c (toKey k1) (toKey k2)
 
 -- | Delete the record pointed at by the cursor with a new value.
 delete
@@ -73,7 +73,7 @@ delete
   => cursor
   -> Aff Unit
 delete =
-  fromEffectFnAff <<< _delete
+  await <<< _delete
 
 -- | Update the record pointed at by the cursor with a new value.
 -- |
@@ -86,7 +86,7 @@ update
   -> val
   -> Aff Key
 update c =
-  map toKey <<< fromEffectFnAff <<< Fn.runFn2 _update c <<< unsafeToForeign
+  await <<< _update c
 
 --------------------
 -- ATTRIBUTES
@@ -99,7 +99,7 @@ direction
   => cursor
   -> CursorDirection
 direction =
-  Fn.runFn2 _direction (read >>> toNullable)
+  _direction >>> read >>> fromMaybe Next
 
 -- | Returns the key of the cursor. Throws a "InvalidStateError" DOMException
 -- | if the cursor is advancing or is finished.
@@ -109,7 +109,7 @@ key
   => cursor
   -> Aff Key
 key =
-  map toKey <<< fromEffectFnAff <<< _key
+  liftEffect <<< _key
 
 -- | Returns the effective key of the cursor. Throws a "InvalidStateError" DOMException
 -- | if the cursor is advancing or is finished.
@@ -119,7 +119,7 @@ primaryKey
   => cursor
   -> Aff Key
 primaryKey =
-  map toKey <<< fromEffectFnAff <<< _primaryKey
+  liftEffect <<< _primaryKey
 
 -- | Returns the IDBObjectStore or IDBIndex the cursor was opened from.
 source
@@ -128,59 +128,28 @@ source
   => cursor
   -> CursorSource
 source =
-  Fn.runFn3 _source ObjectStore Index
+  _source ObjectStore Index
 
+-- | Read and decode the value at the current cursor position.
 value
   :: forall val
-   . ValueCursor
-  -> val
-value =
-  _value >>> unsafeFromForeign
+   . IDBValue val
+  => ValueCursor
+  -> Aff val
+value cursor =
+  liftEffect (_value cursor) >>= decodeValue
 
 --------------------
 -- FFI
 --
 
-foreign import _advance
-  :: forall cursor
-   . Fn2 cursor Int (EffectFnAff Unit)
-
-foreign import _continue
-  :: forall cursor
-   . Fn2 cursor (Nullable Foreign) (EffectFnAff Unit)
-
-foreign import _continuePrimaryKey
-  :: forall cursor
-   . Fn3 cursor Foreign Foreign (EffectFnAff Unit)
-
-foreign import _delete
-  :: forall cursor
-   . cursor
-  -> (EffectFnAff Unit)
-
-foreign import _direction
-  :: forall cursor
-   . Fn2 (String -> Nullable CursorDirection) cursor CursorDirection
-
-foreign import _key
-  :: forall cursor
-   . cursor
-  -> EffectFnAff Key
-
-foreign import _primaryKey
-  :: forall cursor
-   . cursor
-  -> EffectFnAff Key
-
-foreign import _source
-  :: forall cursor
-   . Fn3 (ObjectStore -> CursorSource) (Index -> CursorSource) cursor CursorSource
-
-foreign import _update
-  :: forall cursor
-   . Fn2 cursor Foreign (EffectFnAff Foreign)
-
-foreign import _value
-  :: forall cursor val
-   . cursor
-  -> val
+foreign import _advance :: forall cursor. cursor -> Int -> Effect Unit
+foreign import _continue :: forall cursor. cursor -> Nullable Key -> Effect Unit
+foreign import _continuePrimaryKey :: forall cursor. cursor -> Key -> Key -> Effect Unit
+foreign import _delete :: forall cursor. cursor -> Effect (Request Unit)
+foreign import _direction :: forall cursor. cursor -> String
+foreign import _key :: forall cursor. cursor -> Effect Key
+foreign import _primaryKey :: forall cursor. cursor -> Effect Key
+foreign import _source :: forall cursor. (ObjectStore -> CursorSource) -> (Index -> CursorSource) -> cursor -> CursorSource
+foreign import _update :: forall cursor val. cursor -> val -> Effect (Request Key)
+foreign import _value :: ValueCursor -> Effect Foreign

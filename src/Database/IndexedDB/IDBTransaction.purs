@@ -14,16 +14,16 @@ module Database.IndexedDB.IDBTransaction
   , onError
   ) where
 
-import Database.IndexedDB.Core
+import Database.IndexedDB.Core (class IDBTransaction, ObjectStore, Transaction, TransactionMode(..))
 
-import Data.Function.Uncurried (Fn2, Fn4)
-import Data.Function.Uncurried as Fn
-import Data.Maybe (Maybe)
+import Data.Maybe (Maybe, fromMaybe)
 import Data.Nullable (Nullable, toMaybe)
+import Data.String.Read (read)
 import Effect (Effect)
 import Effect.Aff (Aff)
-import Effect.Aff.Compat (EffectFnAff, fromEffectFnAff)
+import Effect.Class (liftEffect)
 import Effect.Exception (Error)
+import Effect.Uncurried (EffectFn1, mkEffectFn1)
 import Prelude (Unit, ($), (<<<), (>>>))
 
 --------------------
@@ -38,7 +38,7 @@ abort
   => tx
   -> Aff Unit
 abort =
-  fromEffectFnAff <<< _abort
+  liftEffect <<< _abort
 
 -- | Returns an IDBObjectStore in the transaction's scope.
 objectStore
@@ -48,18 +48,11 @@ objectStore
   -> String
   -> Aff ObjectStore
 objectStore tx name =
-  fromEffectFnAff $ Fn.runFn2 _objectStore tx name
+  liftEffect $ _objectStore tx name
 
 --------------------
 -- ATTRIBUTES
 --
-
---- | Returns the transaction’s connection.
-db
-  :: Transaction
-  -> Database
-db =
-  _db
 
 -- | If the transaction was aborted, returns the error (a DOMException) providing the reason.
 error
@@ -74,15 +67,7 @@ mode
   :: Transaction
   -> TransactionMode
 mode =
-  Fn.runFn4 _mode ReadOnly ReadWrite VersionChange
-
--- | Returns a list of the names of object stores in the transaction’s scope.
--- | For an upgrade transaction this is all object stores in the database.
-objectStoreNames
-  :: Transaction
-  -> Array String
-objectStoreNames =
-  _objectStoreNames
+  _mode >>> read >>> fromMaybe ReadOnly
 
 --------------------
 -- EVENT HANDLERS
@@ -94,7 +79,7 @@ onAbort
   -> Effect Unit
   -> Aff Unit
 onAbort db' f =
-  fromEffectFnAff $ Fn.runFn2 _onAbort db' f
+  liftEffect $ _onAbort db' f
 
 -- | Event handler for the `complete` event.
 onComplete
@@ -102,7 +87,7 @@ onComplete
   -> Effect Unit
   -> Aff Unit
 onComplete db' f =
-  fromEffectFnAff $ Fn.runFn2 _onComplete db' f
+  liftEffect $ _onComplete db' f
 
 -- | Event handler for the `error` event.
 onError
@@ -110,44 +95,16 @@ onError
   -> (Error -> Effect Unit)
   -> Aff Unit
 onError db' f =
-  fromEffectFnAff $ Fn.runFn2 _onError db' f
+  liftEffect $ _onError db' (mkEffectFn1 f)
 
 --------------------
 -- FFI
 --
 
-foreign import _abort
-  :: forall tx
-   . tx
-  -> EffectFnAff Unit
-
-foreign import _db
-  :: Transaction
-  -> Database
-
-foreign import _error
-  :: Transaction
-  -> (Nullable Error)
-
-foreign import _mode
-  :: Fn4 TransactionMode TransactionMode TransactionMode Transaction TransactionMode
-
-foreign import _objectStoreNames
-  :: Transaction
-  -> Array String
-
-foreign import _objectStore
-  :: forall tx
-   . Fn2 tx String (EffectFnAff ObjectStore)
-
-foreign import _onAbort
-  :: forall tx
-   . Fn2 tx (Effect Unit) (EffectFnAff Unit)
-
-foreign import _onComplete
-  :: forall tx
-   . Fn2 tx (Effect Unit) (EffectFnAff Unit)
-
-foreign import _onError
-  :: forall tx
-   . Fn2 tx (Error -> Effect Unit) (EffectFnAff Unit)
+foreign import _abort :: forall tx. tx -> Effect Unit
+foreign import _error :: Transaction -> Nullable Error
+foreign import _mode :: Transaction -> String
+foreign import _objectStore :: forall tx. tx -> String -> Effect ObjectStore
+foreign import _onAbort :: Transaction -> Effect Unit -> Effect Unit
+foreign import _onComplete :: Transaction -> Effect Unit -> Effect Unit
+foreign import _onError :: Transaction -> EffectFn1 Error Unit -> Effect Unit
